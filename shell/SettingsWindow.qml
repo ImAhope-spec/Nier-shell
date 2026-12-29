@@ -222,7 +222,10 @@ Scope {
     PanelWindow {
         id: win
         screen: root.scr
-        visible: root.open || card.y > -card.height + 1        // остаётся видимым, пока уезжает вверх
+        property real reveal: root.open ? 1 : 0
+        Behavior on reveal { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        mask: Region { width: win.width; height: root.open ? win.height * win.reveal : 0 }
+        visible: root.open || reveal > 0        // остаётся видимым, пока уезжает вверх
         anchors { top: true }
         margins { top: 36 * root.u }
         implicitWidth: 1000 * root.u
@@ -241,8 +244,7 @@ Scope {
                 id: card
                 width: parent.width; height: parent.height
                 aberration: 1.0
-                y: root.open ? 0 : -height
-                Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                y: (win.reveal - 1) * height
 
                 Rectangle { anchors.fill: parent; color: Theme.panel; opacity: 0.98 }
 

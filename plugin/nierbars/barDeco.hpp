@@ -13,9 +13,7 @@
 #include <hyprland/src/helpers/signal/Signal.hpp>
 #include "globals.hpp"
 
-#define private public
 #include <hyprland/src/managers/input/InputManager.hpp>
-#undef private
 
 namespace Event {
     struct SCallbackInfo;
@@ -30,7 +28,7 @@ class CHyprBar : public IHyprWindowDecoration {
 
     virtual void                       onPositioningReply(const SDecorationPositioningReply& reply);
 
-    virtual void                       draw(PHLMONITOR, float const& a);
+    virtual void                       draw(Render::CRenderContext& ctx, PHLMONITOR, float const& a, const Render::SWindowRenderPresentation& presentation) override;
 
     virtual eDecorationType            getDecorationType();
 
@@ -78,10 +76,10 @@ class CHyprBar : public IHyprWindowDecoration {
 
     Vector2D                   cursorRelativeToBar();
 
-    void                       renderPass(PHLMONITOR, float const& a);
+    void                       renderPass(Render::CRenderContext& ctx, const float& a, const Render::SWindowRenderPresentation& presentation);
     void                       renderBarTitle(const Vector2D& bufferSize, const float scale);
-    void renderBarButtons(CBox* barBox, const float scale, const float a);
-    void renderBarButtonsText(CBox* barBox, const float scale, const float a);
+    void renderBarButtons(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a);
+    void renderBarButtonsText(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a);
     void damageOnButtonHover();
 
     bool inputIsValid();
@@ -96,7 +94,7 @@ class CHyprBar : public IHyprWindowDecoration {
     void handleMovement();
     bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
 
-    CBox assignedBoxGlobal();
+    CBox assignedBoxGlobal(std::optional<Vector2D> offset = std::nullopt);
 
     CHyprSignalListener m_pMouseButtonCallback;
     CHyprSignalListener m_pTouchDownCallback;

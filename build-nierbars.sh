@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SRC="$ROOT/plugin/nierbars"
 OUT="$HOME/.local/share/nier-shell"
 
 command -v pkg-config >/dev/null || { echo "Нужен pkg-config (sudo pacman -S pkgconf)"; exit 1; }
 command -v g++ >/dev/null        || { echo "Нужен g++ (sudo pacman -S gcc)"; exit 1; }
+command -v make >/dev/null       || { echo "Нужен make (sudo pacman -S make)"; exit 1; }
 if ! pkg-config --exists hyprland; then
   echo "Не найдены заголовки Hyprland. Выполни: hyprpm update  (он поставит заголовки под твою версию)"; exit 1
 fi
@@ -37,9 +38,12 @@ if [ -z "$VARIANT" ]; then
   fi
 fi
 
-cp "$SRC/nierbars.so" "$OUT/nierbars.so"
+tmp=$(mktemp "$OUT/nierbars.so.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+install -m755 "$SRC/nierbars.so" "$tmp"
+mv -f "$tmp" "$OUT/nierbars.so"
 echo "$VARIANT" > "$OUT/nierbars.variant"
 echo "Готово ($VARIANT): $OUT/nierbars.so"
-echo "Дальше: bash run-nested.sh (проверка во вложенном окне)."
+echo "Дальше: bash hypr/run-nested.sh (проверка во вложенном окне)."
 echo "Если всё хорошо и вложенное окно не падает, включи плагин в основной сессии:  touch $OUT/nierbars.enable"
 echo "Выключить: rm $OUT/nierbars.enable"

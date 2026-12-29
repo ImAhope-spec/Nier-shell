@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 cd "$(dirname "$0")/shell/shaders"
 for c in qsb qsb6 qsb-qt6 /usr/lib/qt6/bin/qsb; do
   if command -v "$c" >/dev/null 2>&1; then QSB="$c"; break; fi
@@ -17,6 +17,6 @@ for f in crt.frag map.frag; do
 done
 
 for f in *.frag; do
-  case "$f" in crt.frag|map.frag) ;; *) echo "[шейдер] лишний файл $f (игнорируется)";; esac
+  case "$f" in crt.frag|map.frag|window_cut.frag) ;; *) echo "[шейдер] лишний файл $f (игнорируется)";; esac
 done
 [ "$fail" = 0 ] && echo "shaders built" || { echo "shaders FAILED"; exit 1; }

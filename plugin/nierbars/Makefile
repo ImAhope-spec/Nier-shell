@@ -6,7 +6,7 @@ else
 endif
 
 CXXFLAGS ?= -O2
-CXXFLAGS += -shared -fPIC -std=c++2b -Wno-c++11-narrowing
+CXXFLAGS += -shared -fPIC -std=c++2b
 INCLUDES = `pkg-config --cflags pixman-1 libdrm hyprland libinput libudev wayland-server xkbcommon`
 LIBS =
 NIER_DEFS ?=
@@ -16,14 +16,10 @@ TARGET = nierbars.so
 
 all: $(TARGET)
 
-$(TARGET): $(SRC)
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(EXTRA_FLAGS) $(INCLUDES) $(NIER_DEFS) $^ $> -o $@ $(LIBS)
+$(TARGET): $(SRC) $(wildcard *.hpp) Makefile
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(EXTRA_FLAGS) $(INCLUDES) $(NIER_DEFS) $(SRC) -o $@ $(LIBS)
 
 clean:
-	rm ./$(TARGET)
+	rm -f ./$(TARGET)
 
-meson-build:
-	mkdir -p build
-	cd build && meson .. && ninja
-
-.PHONY: all meson-build clean
+.PHONY: all clean

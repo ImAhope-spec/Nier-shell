@@ -9,17 +9,69 @@ Scope {
     id: root
     property string pass: ""
     property string status: "Enter password."
-    property bool busy: false
+    property PamContext attempt: null
+    readonly property bool busy: attempt !== null
     readonly property string user: Quickshell.env("USER") ?? ""
 
     SystemClock { id: clk; precision: SystemClock.Minutes }
 
-    function reset() { pass = ""; status = "Enter password."; busy = false }
+    function reset(message = "Enter password.") {
+        authTimeout.stop()
+        const previous = attempt
+        attempt = null
+        pass = ""
+        status = message
+        if (previous) {
+            if (previous.active) previous.abort()
+            previous.destroy()
+        }
+    }
+
     function submit() {
-        if (busy || pass.length === 0) return
-        busy = true
+        if (busy || !lock.secure || LockState.sleeping || !pass.length) return
         status = "Verifying..."
-        pam.start()
+        attempt = pamFactory.createObject(root)
+        authTimeout.start()
+        if (!attempt || !attempt.start()) reset("Authentication error.")
+    }
+
+    Timer {
+        id: authTimeout
+        interval: 10000
+        onTriggered: root.reset("Authentication timed out.")
+    }
+
+    // Each attempt owns its callbacks. Late results cannot unlock a later session.
+    Component {
+        id: pamFactory
+        PamContext {
+            id: pam
+            configDirectory: Quickshell.shellPath(".")
+            config: "password.conf"
+            onPamMessage: {
+                if (root.attempt !== pam || !responseRequired) return
+                if (responseVisible || !root.pass.length) {
+                    root.reset("Authentication error.")
+                    return
+                }
+                respond(root.pass)
+                root.pass = ""
+            }
+            onCompleted: result => {
+                if (root.attempt !== pam) return
+                if (result !== PamResult.Success || !lock.secure || LockState.sleeping) {
+                    root.reset("Authentication failed.")
+                    return
+                }
+                root.reset()
+                LockState.wanted = false
+                lock.locked = false
+            }
+            onError: { if (root.attempt === pam) root.reset("Authentication error.") }
+            onActiveChanged: if (!active) Qt.callLater(() => {
+                if (root.attempt === pam && !active) root.reset("Authentication cancelled.")
+            })
+        }
     }
 
     GlobalShortcut { appid: "nier"; name: "lock"; description: "Lock screen"; onPressed: LockState.lock() }
@@ -34,45 +86,75 @@ Scope {
     IdleMonitor {
         enabled: Theme.lockTimeout > 0
         timeout: Theme.lockTimeout
-        onIsIdleChanged: if (isIdle && !lock.locked) LockState.lock()
+        onIsIdleChanged: if (isIdle && !LockState.sleeping && !lock.locked) LockState.lock()
     }
-
-    readonly property bool lockBefore: Theme.lockOnSleep && Theme.lockWhen === "before"
-    readonly property bool lockAfter:  Theme.lockOnSleep && Theme.lockWhen === "after"
 
     Process {
         id: sleepGuard
         command: ["systemd-inhibit", "--what=sleep", "--mode=delay", "--who=nier-shell",
-                  "--why=Cover the screen before sleep", "cat"]
+                  "--why=Cover the screen before sleep", "sh", "-c", "read -r release"]
         stdinEnabled: true
         running: Theme.lockOnSleep
+        onExited: if (Theme.lockOnSleep && !LockState.sleeping) rearm.restart()
     }
-    Timer { id: releaseGuard;  interval: 1000; onTriggered: sleepGuard.running = false }
-    Timer { id: wakeLock;      interval: 50;   onTriggered: LockState.lock() }
-    Timer { id: coverHide;     interval: 700;  onTriggered: LockState.cover = false }   // дать блокировке успеть показаться
-    Timer { id: coverFallback; interval: 10000; onTriggered: LockState.cover = false }  // на случай, если блокировка так и не поднялась
+    Timer { id: rearm; interval: 500; onTriggered: if (!LockState.sleeping) sleepGuard.running = true }
+    Timer {
+        id: releaseGuard
+        onTriggered: if (sleepGuard.running) sleepGuard.write("release\n")
+    }
+    Timer {
+        id: wakeLock
+        interval: 100
+        onTriggered: if (!LockState.sleeping && !lock.locked) LockState.lock()
+    }
+
+    function prepareForSleep(sleeping) {
+        LockState.sleeping = sleeping
+        wakeLock.stop()
+        releaseGuard.stop()
+        root.reset()
+        if (!sleeping) {
+            // снова берём блокировку на следующий сон
+            if (Theme.lockOnSleep && !sleepGuard.running) sleepGuard.running = true
+            Quickshell.execDetached(["hyprctl", "dispatch", 'hl.dsp.dpms({action="enable"})'])
+            if (Theme.lockOnSleep && !lock.locked) {
+                LockState.cover = true
+                wakeLock.start()
+            }
+            return
+        }
+        if (!Theme.lockOnSleep) return
+        if (lock.secure) {
+            releaseGuard.interval = 1
+        } else if (Theme.lockWhen === "before" || lock.locked) {
+            releaseGuard.interval = 3000
+            releaseGuard.start()
+            LockState.lock()
+            return
+        } else {
+            LockState.cover = true
+            releaseGuard.interval = 700 // время, чтобы заглушка успела отрисоваться
+        }
+        releaseGuard.start()
+    }
 
     Process {
-        command: ["dbus-monitor", "--system", "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'"]
-        running: Theme.lockOnSleep
+        id: logind
+        command: ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1",
+                  "--object-path", "/org/freedesktop/login1"]
+        running: true
+        onExited: {
+            if (LockState.sleeping) root.prepareForSleep(false)
+            reconnect.restart()
+        }
         stdout: SplitParser {
             onRead: line => {
-                if (line.indexOf("boolean true") >= 0) {          // система собирается спать
-                    if (root.lockBefore) {
-                        LockState.lock()
-                        releaseGuard.interval = lock.locked ? 150 : 1000
-                    } else if (root.lockAfter) {
-                        LockState.cover = true
-                        releaseGuard.interval = 700               // время, чтобы заглушка успела отрисоваться
-                    }
-                    releaseGuard.restart()
-                } else if (line.indexOf("boolean false") >= 0) {  // проснулась
-                    sleepGuard.running = true                     // снова берём блокировку на следующий сон
-                    if (root.lockAfter) { wakeLock.restart(); coverFallback.restart() }
-                }
+                const signal = line.match(/org\.freedesktop\.login1\.Manager\.PrepareForSleep \((true|false),\)/)
+                if (signal) root.prepareForSleep(signal[1] === "true") // система собирается спать или проснулась
             }
         }
     }
+    Timer { id: reconnect; interval: 2000; onTriggered: logind.running = true }
 
     // заглушка поверх всего (кроме настоящей блокировки), на всех мониторах
     Variants {
@@ -86,6 +168,7 @@ Scope {
             exclusionMode: ExclusionMode.Ignore
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.namespace: "nier-lock-cover"
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
             Image {
                 anchors.fill: parent
                 source: Qt.resolvedUrl("assets/nier-art-blur.png")
@@ -96,32 +179,25 @@ Scope {
             Rectangle { anchors.fill: parent; color: Theme.paper;  opacity: 0.16 }
         }
     }
-    Connections {
-        target: lock
-        function onLockedChanged() { if (lock.locked && LockState.cover) coverHide.restart() }
-    }
-
-    PamContext {
-        id: pam
-        configDirectory: Quickshell.shellPath("pam")
-        config: "password.conf"
-        onPamMessage: { if (responseRequired) respond(root.pass) }
-        onCompleted: result => {
-            if (result === PamResult.Success) {
-                lock.locked = false
-                LockState.wanted = false
-                root.reset()
-            } else {
-                root.status = "Authentication failed."
-                root.pass = ""
-                root.busy = false
-            }
-        }
-        onError: err => { root.status = "Authentication error."; root.busy = false }
-    }
 
     WlSessionLock {
         id: lock
+        onSecureStateChanged: {
+            if (!secure) return
+            LockState.cover = false // дать блокировке успеть показаться
+            if (LockState.sleeping) {
+                releaseGuard.stop()
+                if (sleepGuard.running) sleepGuard.write("release\n")
+            }
+        }
+        onLockStateChanged: {
+            // на случай, если блокировка так и не поднялась
+            if (!locked && LockState.wanted) {
+                root.reset()
+                LockState.wanted = false
+                wakeLock.restart()
+            }
+        }
 
         WlSessionLockSurface {
             color: "black"
@@ -261,9 +337,9 @@ Scope {
                     anchors.fill: parent
                     focus: true
                     Keys.onPressed: e => {
-                        if (root.busy) return
+                        if (e.key === Qt.Key_Escape) { root.reset(); return }
+                        if (root.busy || LockState.sleeping) return
                         if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) root.submit()
-                        else if (e.key === Qt.Key_Escape) { root.pass = ""; root.status = "Enter password." }
                         else if (e.key === Qt.Key_Backspace) root.pass = root.pass.slice(0, -1)
                         else if (e.text.length === 1 && e.text >= " ") {
                             root.pass += e.text

@@ -1,14 +1,18 @@
 #include "barDeco.hpp"
+#include <limits>
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/state/LayerState.hpp>
 #include <hyprland/src/desktop/state/ViewHitTester.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
 #include <hyprland/src/desktop/view/LayerSurface.hpp>
 #include <hyprland/src/helpers/MiscFunctions.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
+#include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
@@ -34,7 +38,7 @@ static CHyprColor configColor(Config::INTEGER color) {
     return CHyprColor{static_cast<uint64_t>(color)};
 }
 
-static void renderBeveledBox(const CBox& box, const CHyprColor& color, int tl, int tr, int bl, int br, bool blur, float a) {
+static void renderBeveledBox(Render::CRenderContext& ctx, const CBox& box, const CHyprColor& color, int tl, int tr, int bl, int br, bool blur, float a) {
     const double x = box.x, y = box.y, w = box.w, h = box.h;
     const int    maxB = (int)(std::min(w, h) / 2.0);
     tl = std::clamp(tl, 0, maxB);
@@ -49,9 +53,9 @@ static void renderBeveledBox(const CBox& box, const CHyprColor& color, int tl, i
         if (b.w < 1 || b.h < 1)
             return;
         if (useBlur)
-            g_pHyprOpenGL->renderRect(b, c, {.round = 0, .roundingPower = 2.F, .blur = true, .blurA = a});
+            g_pHyprOpenGL->renderRect(ctx, b, c, {.round = 0, .roundingPower = 2.F, .blur = true, .blurA = a});
         else
-            g_pHyprOpenGL->renderRect(b, c, {});
+            g_pHyprOpenGL->renderRect(ctx, b, c, {});
     };
 
     const int top    = std::max(tl, tr);
@@ -86,7 +90,8 @@ CHyprBar::CHyprBar(PHLWINDOW pWindow, bool footer) : IHyprWindowDecoration(pWind
     m_footer  = footer;
 
     const auto PMONITOR         = pWindow->m_monitor.lock();
-    PMONITOR->m_scheduledRecalc = true;
+    if (PMONITOR)
+        PMONITOR->m_scheduledRecalc = true;
 
     if (!m_footer) {   // у нижней планки нет обработки мыши и касаний
         m_pMouseButtonCallback = Event::bus()->m_events.input.mouse.button.listen([&](IPointer::SButtonEvent e, Event::SCallbackInfo& info) { onMouseButton(info, e); });
@@ -118,7 +123,7 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
         info.edges          = DECORATION_EDGE_BOTTOM;
         info.priority       = PRECEDENCE ? 10005 : 5000;
         info.reserved       = true;
-        info.desiredExtents = {{0, 0}, {0, m_hidden || !ENABLED ? 0 : g_pGlobalState->config.footerHeight->value()}};
+        info.desiredExtents = {{0, 0}, {0, m_hidden || !ENABLED ? 0 : static_cast<int>(g_pGlobalState->config.footerHeight->value())}};
         return info;
     }
 #endif
@@ -126,7 +131,7 @@ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
     info.edges          = DECORATION_EDGE_TOP;
     info.priority       = PRECEDENCE ? 10005 : 5000;
     info.reserved       = true;
-    info.desiredExtents = {{0, m_hidden || !ENABLED ? 0 : HEIGHT}, {0, 0}};
+    info.desiredExtents = {{0, m_hidden || !ENABLED ? 0 : static_cast<int>(HEIGHT)}, {0, 0}};
     return info;
 }
 
@@ -142,7 +147,7 @@ std::string CHyprBar::getDisplayName() {
 }
 
 bool CHyprBar::inputIsValid() {
-    if (m_hidden)
+    if (m_hidden || !validMapped(m_pWindow) || !g_pGlobalState->config.enabled->value() || g_pSessionLockManager->isSessionLocked())
         return false;
 
     if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(m_pWindow->wlSurface()->resource()))
@@ -179,15 +184,14 @@ bool CHyprBar::inputIsValid() {
 }
 
 void CHyprBar::onMouseButton(Event::SCallbackInfo& info, IPointer::SButtonEvent e) {
-    if (!inputIsValid())
-        return;
-
     if (e.state != WL_POINTER_BUTTON_STATE_PRESSED) {
-        handleUpEvent(info);
+        if (m_bCancelledDown && !m_bTouchEv)
+            handleUpEvent(info);
         return;
     }
 
-    handleDownEvent(info, std::nullopt);
+    if (inputIsValid())
+        handleDownEvent(info, std::nullopt);
 }
 
 void CHyprBar::onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e) {
@@ -198,7 +202,7 @@ void CHyprBar::onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e) {
 }
 
 void CHyprBar::onTouchUp(Event::SCallbackInfo& info, ITouch::SUpEvent e) {
-    if (!m_bDragPending || !m_bTouchEv || e.touchID != m_touchId)
+    if (!m_bCancelledDown || !m_bTouchEv || e.touchID != m_touchId)
         return;
 
     handleUpEvent(info);
@@ -208,7 +212,7 @@ void CHyprBar::onMouseMove(Vector2D coords) {
     if (g_pGlobalState->config.iconOnHover->value())
         damageOnButtonHover();
 
-    if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow) || m_touchId != 0)
+    if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow) || m_touchId != 0 || g_pSessionLockManager->isSessionLocked())
         return;
 
     m_bDragPending = false;
@@ -216,21 +220,23 @@ void CHyprBar::onMouseMove(Vector2D coords) {
 }
 
 void CHyprBar::onTouchMove(Event::SCallbackInfo& info, ITouch::SMotionEvent e) {
-    if (!m_bDragPending || !m_bTouchEv || !validMapped(m_pWindow) || e.touchID != m_touchId)
+    if (!m_bDragPending || !m_bTouchEv || !validMapped(m_pWindow) || e.touchID != m_touchId || g_pSessionLockManager->isSessionLocked())
         return;
 
     auto PMONITOR     = m_pWindow->m_monitor.lock();
     PMONITOR          = PMONITOR ? PMONITOR : Desktop::focusState()->monitor();
+    if (!PMONITOR)
+        return;
     const auto COORDS = Vector2D(PMONITOR->m_position.x + e.pos.x * PMONITOR->m_size.x, PMONITOR->m_position.y + e.pos.y * PMONITOR->m_size.y);
 
     if (!m_bDraggingThis) {
         // Initial setup for dragging a window.
-        g_pKeybindManager->m_dispatchers["setfloating"]("activewindow");
-        g_pKeybindManager->m_dispatchers["resizewindowpixel"]("exact 50% 50%,activewindow");
+        (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_ENABLE, m_pWindow.lock());
+        (void)Config::Actions::resize(PMONITOR->m_size / 2.0, false, m_pWindow.lock());
         // pin it so you can change workspaces while dragging a window
-        g_pKeybindManager->m_dispatchers["pin"]("activewindow");
+        (void)Config::Actions::pinWindow(Config::Actions::TOGGLE_ACTION_ENABLE, m_pWindow.lock());
     }
-    g_pKeybindManager->m_dispatchers["movewindowpixel"](std::format("exact {} {},activewindow", (int)(COORDS.x - (assignedBoxGlobal().w / 2)), (int)COORDS.y));
+    (void)Config::Actions::move({COORDS.x - assignedBoxGlobal().w / 2, COORDS.y}, false, m_pWindow.lock());
     m_bDraggingThis = true;
 }
 
@@ -252,6 +258,8 @@ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch:
             }
         }
         PMONITOR = PMONITOR ? PMONITOR : Desktop::focusState()->monitor();
+        if (!PMONITOR)
+            return;
         COORDS   = Vector2D(PMONITOR->m_position.x + e.pos.x * PMONITOR->m_size.x, PMONITOR->m_position.y + e.pos.y * PMONITOR->m_size.y) - assignedBoxGlobal().pos();
     }
 
@@ -267,9 +275,10 @@ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch:
 
         if (m_bDraggingThis) {
             if (m_bTouchEv)
-                g_pKeybindManager->m_dispatchers["settiled"]("activewindow");
-            g_pKeybindManager->m_dispatchers["mouse"]("0movewindow");
-            Log::logger->log(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)PWINDOW.get());
+                (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_DISABLE, m_pWindow.lock());
+            else
+                g_layoutManager->endDragTarget();
+            Log::logger->log(Log::DEBUG, "hyprbars", "Dragging ended on {:x}", (uintptr_t)PWINDOW.get());
         }
 
         m_bDraggingThis = false;
@@ -281,7 +290,7 @@ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch:
     if (Desktop::focusState()->window() != PWINDOW)
         Desktop::focusState()->fullWindowFocus(PWINDOW, Desktop::FOCUS_REASON_CLICK);
 
-    if (PWINDOW->m_isFloating)
+    if (PWINDOW->isFloating())
         Desktop::windowState()->raise(PWINDOW);
 
     info.cancelled   = true;
@@ -301,21 +310,19 @@ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch:
 }
 
 void CHyprBar::handleUpEvent(Event::SCallbackInfo& info) {
-    if (m_pWindow.lock() != Desktop::focusState()->window())
-        return;
-
     if (m_bCancelledDown)
         info.cancelled = true;
 
     m_bCancelledDown = false;
 
     if (m_bDraggingThis) {
-        g_pKeybindManager->changeMouseBindMode(MBIND_INVALID);
         m_bDraggingThis = false;
         if (m_bTouchEv)
-            (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_DISABLE);
+            (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_DISABLE, m_pWindow.lock());
+        else if (g_layoutManager->dragController()->target() == m_pWindow->layoutTarget())
+            g_layoutManager->endDragTarget();
 
-        Log::logger->log(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)m_pWindow.lock().get());
+        Log::logger->log(Log::DEBUG, "hyprbars", "Dragging ended on {:x}", (uintptr_t)m_pWindow.lock().get());
     }
 
     m_bDragPending = false;
@@ -324,22 +331,23 @@ void CHyprBar::handleUpEvent(Event::SCallbackInfo& info) {
 }
 
 void CHyprBar::handleMovement() {
-    g_pKeybindManager->changeMouseBindMode(MBIND_MOVE);
+    g_layoutManager->beginDragTarget(m_pWindow->layoutTarget(), MBIND_MOVE);
     m_bDraggingThis = true;
-    Log::logger->log(Log::DEBUG, "[hyprbars] Dragging initiated on {:x}", (uintptr_t)m_pWindow.lock().get());
+    Log::logger->log(Log::DEBUG, "hyprbars", "Dragging initiated on {:x}", (uintptr_t)m_pWindow.lock().get());
     return;
 }
 
 bool CHyprBar::doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, const bool BUTTONSRIGHT) {
     //check if on a button
     float offset = barPadding;
-
-    for (auto& b : g_pGlobalState->buttons) {
-        const auto BARBUF     = Vector2D{(int)assignedBoxGlobal().w, barHeight};
+    const auto BARBUF = Vector2D{assignedBoxGlobal().w, static_cast<double>(barHeight)};
+    const auto visibleCount = getVisibleButtonCount(barButtonPadding, barPadding, BARBUF, 1.F);
+    for (size_t i = 0; i < visibleCount; ++i) {
+        const auto& b = g_pGlobalState->buttons[i];
         Vector2D   currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - barButtonPadding - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
         if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + barButtonPadding, currentPos.y + b.size)) {
-            g_pKeybindManager->m_dispatchers["exec"](b.cmd);
+            Config::Supplementary::executor()->spawn(b.cmd);
             return true;
         }
 
@@ -393,7 +401,7 @@ size_t CHyprBar::getVisibleButtonCount(Config::INTEGER barButtonPadding, Config:
     return count;
 }
 
-void CHyprBar::renderBarButtons(CBox* barBox, const float scale, const float a) {
+void CHyprBar::renderBarButtons(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a) {
     const auto BARBUTTONPADDING = g_pGlobalState->config.barButtonPadding->value();
     const auto BARPADDING       = g_pGlobalState->config.barPadding->value();
     const auto ALIGNBUTTONS     = g_pGlobalState->config.barButtonsAlignment->value();
@@ -435,15 +443,15 @@ void CHyprBar::renderBarButtons(CBox* barBox, const float scale, const float a) 
         }
 
         if (buttonBevel > 0)
-            renderBeveledBox(buttonBox, color, BUTTONSRIGHT ? 0 : buttonBevel, BUTTONSRIGHT ? buttonBevel : 0, 0, 0, false, a);
+            renderBeveledBox(ctx, buttonBox, color, BUTTONSRIGHT ? 0 : buttonBevel, BUTTONSRIGHT ? buttonBevel : 0, 0, 0, false, a);
         else
-            g_pHyprOpenGL->renderRect(buttonBox, color, {.round = SQUAREBUTTONS ? 0 : static_cast<int>(std::round(scaledButtonSize / 2.0)), .roundingPower = 2.F});
+            g_pHyprOpenGL->renderRect(ctx, buttonBox, color, {.round = SQUAREBUTTONS ? 0 : static_cast<int>(std::round(scaledButtonSize / 2.0)), .roundingPower = 2.F});
 
         offset += scaledButtonsPad + scaledButtonSize;
     }
 }
 
-void CHyprBar::renderBarButtonsText(CBox* barBox, const float scale, const float a) {
+void CHyprBar::renderBarButtonsText(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a) {
     const auto HEIGHT           = g_pGlobalState->config.barHeight->value();
     const auto BARBUTTONPADDING = g_pGlobalState->config.barButtonPadding->value();
     const auto BARPADDING       = g_pGlobalState->config.barPadding->value();
@@ -463,7 +471,7 @@ void CHyprBar::renderBarButtonsText(CBox* barBox, const float scale, const float
         const auto scaledButtonsPad = BARBUTTONPADDING * scale;
 
         // check if hovering here
-        const auto BARBUF     = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
+        const auto BARBUF     = Vector2D{assignedBoxGlobal().w, static_cast<double>(HEIGHT)};
         Vector2D   currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - BARBUTTONPADDING - button.size - noScaleOffset : noScaleOffset), (BARBUF.y - button.size) / 2.0}.floor();
         bool       hovering   = VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + button.size + BARBUTTONPADDING, currentPos.y + button.size);
         noScaleOffset += BARBUTTONPADDING + button.size;
@@ -474,27 +482,31 @@ void CHyprBar::renderBarButtonsText(CBox* barBox, const float scale, const float
             button.iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
         }
 
-        if (!button.iconTex || button.iconTex->m_texID == 0)
+        if (!button.iconTex || button.iconTex->m_texID == 0) {
+            offset += scaledButtonsPad + scaledButtonSize;
             continue;
+        }
 
         const auto iconX = barBox->x + (BUTTONSRIGHT ? barBox->width - offset - scaledButtonSize / 2.0 : offset + scaledButtonSize / 2.0) - button.iconTex->m_size.x / 2.0;
         const auto iconY = barBox->y + barBox->height / 2.0 - button.iconTex->m_size.y / 2.0;
         CBox       pos   = {iconX, iconY, button.iconTex->m_size.x, button.iconTex->m_size.y};
 
         if (!ICONONHOVER || (ICONONHOVER && m_iButtonHoverState > 0))
-            g_pHyprOpenGL->renderTexture(button.iconTex, pos, {.a = a});
+            g_pHyprOpenGL->renderTexture(ctx, button.iconTex, pos, {.a = a});
         offset += scaledButtonsPad + scaledButtonSize;
 
-        bool currentBit = (m_iButtonHoverState & (1 << i)) != 0;
+        if (i >= std::numeric_limits<unsigned int>::digits)
+            continue;
+        bool currentBit = (m_iButtonHoverState & (1U << i)) != 0;
         if (hovering != currentBit) {
-            m_iButtonHoverState ^= (1 << i);
+            m_iButtonHoverState ^= (1U << i);
             // damage to get rid of some artifacts when icons are "hidden"
             damageEntire();
         }
     }
 }
 
-void CHyprBar::draw(PHLMONITOR pMonitor, const float& a) {
+void CHyprBar::draw(Render::CRenderContext& ctx, PHLMONITOR, const float& a, const Render::SWindowRenderPresentation& presentation) {
     const auto ENABLED = g_pGlobalState->config.enabled->value();
 
     if (m_bLastEnabledState != ENABLED) {
@@ -510,12 +522,15 @@ void CHyprBar::draw(PHLMONITOR pMonitor, const float& a) {
     if (!PWINDOW->m_ruleApplicator->decorate().valueOrDefault())
         return;
 
-    auto data = CBarPassElement::SBarData{this, a};
-    g_pHyprRenderer->m_renderPass.add(makeUnique<CBarPassElement>(data));
+    auto data = CBarPassElement::SBarData{this, a, presentation};
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CBarPassElement>(data));
 }
 
-void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
+void CHyprBar::renderPass(Render::CRenderContext& ctx, const float& a, const Render::SWindowRenderPresentation& presentation) {
+    const auto pMonitor = ctx.m_data.pMonitor.lock();
     const auto  PWINDOW = m_pWindow.lock();
+    if (!pMonitor || !PWINDOW)
+        return;
 
     static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
     const auto  BARCOLOR          = g_pGlobalState->config.barColor->value();
@@ -550,14 +565,13 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
         return;
     }
 
-    const auto PWORKSPACE      = PWINDOW->m_workspace;
-    const auto WORKSPACEOFFSET = PWORKSPACE && !PWINDOW->m_pinned ? PWORKSPACE->m_renderOffset->value() : Vector2D();
+    const auto WORKSPACEOFFSET = presentation.workspaceOffset;
 
-    const auto ROUNDING = PWINDOW->rounding() + (PRECEDENCE ? 0 : PWINDOW->getRealBorderSize());
+    const auto ROUNDING = PWINDOW->presentation().rounding() + (PRECEDENCE ? 0 : PWINDOW->presentation().borderSize());
 
-    const auto scaledRounding = ROUNDING > 0 ? ROUNDING * pMonitor->m_scale - 2 /* idk why but otherwise it looks bad due to the gaps */ : 0;
+    const int scaledRounding = ROUNDING > 0 ? std::max(0, static_cast<int>(ROUNDING * pMonitor->m_scale) - 2) /* idk why but otherwise it looks bad due to the gaps */ : 0;
 
-    m_seExtents = {{0, HEIGHT}, {}};
+    m_seExtents = {{0, static_cast<int>(HEIGHT)}, {}};
 
 #ifdef NIER_FOOTER
     if (m_footer) {
@@ -565,17 +579,17 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
         if (FOOTERH < 1)
             return;
 
-        const auto FBOX    = assignedBoxGlobal();
+        const auto FBOX    = assignedBoxGlobal(WORKSPACEOFFSET);
         CBox       footBox = {FBOX.x - pMonitor->m_position.x, FBOX.y - pMonitor->m_position.y - ROUNDING * 3 /* лишнее сверху скрывает трафарет */, FBOX.w, FBOX.h + ROUNDING * 3};
-        footBox.translate(PWINDOW->m_floatingOffset).scale(pMonitor->m_scale).round();
+        footBox.translate(presentation.floatingOffset).scale(pMonitor->m_scale).round();
         if (footBox.w < 1 || footBox.h < 1)
             return;
 
-        g_pHyprOpenGL->scissor(footBox);
+        g_pHyprOpenGL->scissor(ctx, footBox);
 
         if (ROUNDING) {
-            CBox windowBox = {PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x + PWINDOW->m_floatingOffset.x - pMonitor->m_position.x + 1,
-                              PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y + PWINDOW->m_floatingOffset.y - pMonitor->m_position.y + 1,
+            CBox windowBox = {PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x + presentation.floatingOffset.x - pMonitor->m_position.x + 1,
+                              PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y + presentation.floatingOffset.y - pMonitor->m_position.y + 1,
                               PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - 2, PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - 2};
             if (windowBox.w < 1 || windowBox.h < 1)
                 return;
@@ -587,7 +601,7 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
             glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
             windowBox.translate(WORKSPACEOFFSET).scale(pMonitor->m_scale).round();
-            g_pHyprOpenGL->renderRect(windowBox, CHyprColor(0, 0, 0, 0), {.round = scaledRounding, .roundingPower = m_pWindow->roundingPower()});
+            g_pHyprOpenGL->renderRect(ctx, windowBox, CHyprColor(0, 0, 0, 0), {.round = scaledRounding, .roundingPower = m_pWindow->presentation().roundingPower()});
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glStencilFunc(GL_NOTEQUAL, 1, -1);
             glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
@@ -595,7 +609,7 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
 
         const auto FBEVELSIZE = g_pGlobalState->config.bevelSize->value();
         const int  FBEVEL     = FBEVELSIZE > 0 ? std::min<int>(std::round(FBEVELSIZE * pMonitor->m_scale), std::min<int>((int)(footBox.w / 2), (int)(FOOTERH * pMonitor->m_scale))) : 0;
-        renderBeveledBox(footBox, color, 0, 0, FBEVEL, FBEVEL, SHOULDBLUR, a);
+        renderBeveledBox(ctx, footBox, color, 0, 0, FBEVEL, FBEVEL, SHOULDBLUR, a);
 
         if (ROUNDING) {
             glClearStencil(0);
@@ -605,28 +619,28 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
             glStencilFunc(GL_ALWAYS, 1, 0xFF);
         }
 
-        g_pHyprOpenGL->scissor(nullptr);
+        g_pHyprOpenGL->scissor(ctx, nullptr);
         return;
     }
 #endif
 
-    const auto DECOBOX = assignedBoxGlobal();
+    const auto DECOBOX = assignedBoxGlobal(WORKSPACEOFFSET);
 
     const auto BARBUF = DECOBOX.size() * pMonitor->m_scale;
 
     CBox       titleBarBox = {DECOBOX.x - pMonitor->m_position.x, DECOBOX.y - pMonitor->m_position.y, DECOBOX.w,
                               DECOBOX.h + ROUNDING * 3 /* to fill the bottom cuz we can't disable rounding there */};
 
-    titleBarBox.translate(PWINDOW->m_floatingOffset).scale(pMonitor->m_scale).round();
+    titleBarBox.translate(presentation.floatingOffset).scale(pMonitor->m_scale).round();
 
     if (titleBarBox.w < 1 || titleBarBox.h < 1)
         return;
 
-    g_pHyprOpenGL->scissor(titleBarBox);
+    g_pHyprOpenGL->scissor(ctx, titleBarBox);
 
     if (ROUNDING) {
-        CBox windowBox = {PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x + PWINDOW->m_floatingOffset.x - pMonitor->m_position.x + 1,
-                          PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y + PWINDOW->m_floatingOffset.y - pMonitor->m_position.y + 1,
+        CBox windowBox = {PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x + presentation.floatingOffset.x - pMonitor->m_position.x + 1,
+                          PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y + presentation.floatingOffset.y - pMonitor->m_position.y + 1,
                           PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - 2, PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - 2};
 
         if (windowBox.w < 1 || windowBox.h < 1)
@@ -643,7 +657,7 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 
         windowBox.translate(WORKSPACEOFFSET).scale(pMonitor->m_scale).round();
-        g_pHyprOpenGL->renderRect(windowBox, CHyprColor(0, 0, 0, 0), {.round = scaledRounding, .roundingPower = m_pWindow->roundingPower()});
+        g_pHyprOpenGL->renderRect(ctx, windowBox, CHyprColor(0, 0, 0, 0), {.round = scaledRounding, .roundingPower = m_pWindow->presentation().roundingPower()});
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
         glStencilFunc(GL_NOTEQUAL, 1, -1);
@@ -653,14 +667,14 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
     const int BEVEL = BEVELSIZE > 0 ? std::min<int>(std::round(BEVELSIZE * pMonitor->m_scale), std::min<int>((int)(titleBarBox.w / 2), (int)(HEIGHT * pMonitor->m_scale))) : 0;
 
     if (BEVEL > 0)
-        renderBeveledBox(titleBarBox, color, BEVEL, BEVEL, 0, 0, SHOULDBLUR, a);
+        renderBeveledBox(ctx, titleBarBox, color, BEVEL, BEVEL, 0, 0, SHOULDBLUR, a);
     else if (SHOULDBLUR)
-        g_pHyprOpenGL->renderRect(titleBarBox, color, {.round = scaledRounding, .roundingPower = m_pWindow->roundingPower(), .blur = true, .blurA = a});
+        g_pHyprOpenGL->renderRect(ctx, titleBarBox, color, {.round = scaledRounding, .roundingPower = m_pWindow->presentation().roundingPower(), .blur = true, .blurA = a});
     else
-        g_pHyprOpenGL->renderRect(titleBarBox, color, {.round = scaledRounding, .roundingPower = m_pWindow->roundingPower()});
+        g_pHyprOpenGL->renderRect(ctx, titleBarBox, color, {.round = scaledRounding, .roundingPower = m_pWindow->presentation().roundingPower()});
 
-    if (ENABLETITLE && (m_szLastTitle != PWINDOW->m_title || m_bWindowSizeChanged || !m_pTextTex || m_pTextTex->m_texID == 0 || m_bTitleColorChanged)) {
-        m_szLastTitle = PWINDOW->m_title;
+    if (ENABLETITLE && (m_szLastTitle != PWINDOW->metadata().title() || m_bWindowSizeChanged || !m_pTextTex || m_pTextTex->m_texID == 0 || m_bTitleColorChanged)) {
+        m_szLastTitle = PWINDOW->metadata().title();
         renderBarTitle(BARBUF, pMonitor->m_scale);
     }
 
@@ -672,7 +686,7 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
         glStencilFunc(GL_ALWAYS, 1, 0xFF);
     }
 
-    CBox textBox = {titleBarBox.x, titleBarBox.y, (int)BARBUF.x, (int)BARBUF.y};
+    CBox textBox = {titleBarBox.x, titleBarBox.y, BARBUF.x, BARBUF.y};
     if (ENABLETITLE && m_pTextTex) {
         const auto BARPADDING       = g_pGlobalState->config.barPadding->value();
         const auto BARBUTTONPADDING = g_pGlobalState->config.barButtonPadding->value();
@@ -683,7 +697,7 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
             buttonSizes += b.size + BARBUTTONPADDING;
         }
 
-        const auto scaledBorderSize  = PWINDOW->getRealBorderSize() * pMonitor->m_scale;
+        const auto scaledBorderSize  = PWINDOW->presentation().borderSize() * pMonitor->m_scale;
         const auto scaledButtonsSize = buttonSizes * pMonitor->m_scale;
         const auto scaledBarPadding  = BARPADDING * pMonitor->m_scale;
         const auto xOffset           = ALIGN == "left" ? std::round(scaledBarPadding + (BUTTONSRIGHT ? 0 : scaledButtonsSize)) :
@@ -691,15 +705,15 @@ void CHyprBar::renderPass(PHLMONITOR pMonitor, const float& a) {
         const auto yOffset           = std::round((BARBUF.y - m_pTextTex->m_size.y) / 2.0);
         CBox       titleBox          = {textBox.x + xOffset, textBox.y + yOffset, m_pTextTex->m_size.x, m_pTextTex->m_size.y};
 
-        g_pHyprOpenGL->renderTexture(m_pTextTex, titleBox, {.a = a});
+        g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
     }
 
-    renderBarButtons(&textBox, pMonitor->m_scale, a);
+    renderBarButtons(ctx, &textBox, pMonitor->m_scale, a);
     m_bButtonsDirty = false;
 
-    g_pHyprOpenGL->scissor(nullptr);
+    g_pHyprOpenGL->scissor(ctx, nullptr);
 
-    renderBarButtonsText(&textBox, pMonitor->m_scale, a);
+    renderBarButtonsText(ctx, &textBox, pMonitor->m_scale, a);
 
     m_bWindowSizeChanged = false;
     m_bTitleColorChanged = false;
@@ -744,7 +758,7 @@ uint64_t CHyprBar::getDecorationFlags() {
     return (m_footer ? 0 : DECORATION_ALLOWS_MOUSE_INPUT) | (g_pGlobalState->config.barPartOfWindow->value() ? DECORATION_PART_OF_MAIN_WINDOW : 0);
 }
 
-CBox CHyprBar::assignedBoxGlobal() {
+CBox CHyprBar::assignedBoxGlobal(std::optional<Vector2D> offset) {
     if (!validMapped(m_pWindow))
         return {};
 
@@ -755,10 +769,11 @@ CBox CHyprBar::assignedBoxGlobal() {
     box.translate(g_pDecorationPositioner->getEdgeDefinedPoint(DECORATION_EDGE_TOP, m_pWindow.lock()));
 #endif
 
-    const auto PWORKSPACE      = m_pWindow->m_workspace;
-    const auto WORKSPACEOFFSET = PWORKSPACE && !m_pWindow->m_pinned ? PWORKSPACE->m_renderOffset->value() : Vector2D();
+    if (offset)
+        return box.translate(*offset);
 
-    return box.translate(WORKSPACEOFFSET);
+    const auto presentation = m_pWindow->presentation().renderPresentation();
+    return box.translate(presentation.workspaceOffset + presentation.floatingOffset);
 }
 
 PHLWINDOW CHyprBar::getOwner() {
@@ -799,7 +814,7 @@ void CHyprBar::damageOnButtonHover() {
     const auto COORDS = cursorRelativeToBar();
 
     for (auto& b : g_pGlobalState->buttons) {
-        const auto BARBUF     = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
+        const auto BARBUF     = Vector2D{assignedBoxGlobal().w, static_cast<double>(HEIGHT)};
         Vector2D   currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - BARBUTTONPADDING - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
         bool       hover = VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + BARBUTTONPADDING, currentPos.y + b.size);

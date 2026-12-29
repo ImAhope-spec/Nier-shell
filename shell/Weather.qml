@@ -26,6 +26,7 @@ Singleton {
 
     function fetch() { if (Location.ready) req.running = true }
 
+    Component.onCompleted: fetch()
     Connections {
         target: Location
         function onReadyChanged() { w.fetch() }

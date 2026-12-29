@@ -6,6 +6,9 @@ Item {
     id: map
     property real u: 1
     property int loaded: 0
+    property bool tilesReady: false
+    onFracChanged: Qt.callLater(() => { tilesReady = Location.ready })
+    Component.onCompleted: tilesReady = Location.ready
     readonly property real dpr: Screen.devicePixelRatio || 1
     readonly property int zoom: Theme.mapZoom
     readonly property real ts: 320 * u
@@ -37,7 +40,7 @@ Item {
         }
 
         Repeater {
-            model: Location.ready ? 9 : 0
+            model: map.tilesReady ? 9 : 0
             Item {
                 id: tile
                 readonly property int tx: map.cx + (index % 3 - 1)
@@ -52,12 +55,13 @@ Item {
                 Process {
                     id: dl
                     command: ["sh", "-c",
-                        `P="${tile.path}"; mkdir -p "${map.cacheDir}";
-                        if [ ! -s "$P" ]; then
-                          curl -sS --max-time 15 -A "nier-shell/0.1 (personal desktop widget)" -o "$P.tmp" -w "%{http_code} ${tile.url}\\n" "${tile.url}" >> /tmp/nier-tiles.log 2>&1;
-                          if [ "$(head -c 4 "$P.tmp" 2>/dev/null | od -An -tx1 | tr -d ' \\n')" = "89504e47" ]; then mv "$P.tmp" "$P"; else rm -f "$P.tmp"; fi
-                        fi
-                        [ -s "$P" ]`]
+                        `mkdir -p "$1" || exit 1
+                        [ -s "$2" ] && exit 0
+                        tmp=$(mktemp "$2.XXXXXX") || exit 1
+                        trap 'rm -f "$tmp"' EXIT
+                        curl -fsS --max-time 15 -A "nier-shell/0.1 (personal desktop widget)" -o "$tmp" "$3" &&
+                        [ "$(head -c 4 "$tmp" | od -An -tx1 | tr -d ' \\n')" = "89504e47" ] &&
+                        mv "$tmp" "$2"`, "sh", map.cacheDir, tile.path, tile.url]
                     running: true
                     onExited: code => {
                         if (code === 0 && !tile.have) { tile.have = true; map.loaded++ }

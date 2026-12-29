@@ -1,7 +1,6 @@
 
 local nested      = os.getenv("NIER_NESTED") == "1"
 local home        = os.getenv("HOME") or ""
-local shellDir    = os.getenv("NIER_SHELL") or (home .. "/.config/quickshell/nier")
 
 local mainMod     = nested and "ALT" or "SUPER"
 local terminal    = "kitty"
@@ -69,10 +68,10 @@ end
 
 hl.on("hyprland.start", function()
     setupBars()
-    hl.exec_cmd("wl-paste --type text --watch cliphist store")
-    hl.exec_cmd("wl-paste --type image --watch cliphist store")
-    hl.exec_cmd("sh -c 'd=\"$HOME/.local/state/nier-shell\"; mkdir -p \"$d\"; [ -f \"$d/qs.log\" ] && mv -f \"$d/qs.log\" \"$d/qs.prev.log\"; exec qs -p " .. shellDir .. " > \"$d/qs.log\" 2>&1'")
+    hl.exec_cmd([[d="${XDG_STATE_HOME:-$HOME/.local/state}/nier-shell"; mkdir -p "$d"; [ -f "$d/qs.log" ] && mv -f "$d/qs.log" "$d/qs.prev.log"; exec qs -p "${NIER_SHELL:-$HOME/.config/quickshell/nier}" > "$d/qs.log" 2>&1]])
     if not nested then
+        hl.exec_cmd("wl-paste --type text --watch cliphist store")
+        hl.exec_cmd("wl-paste --type image --watch cliphist store")
         hl.exec_cmd("systemctl --user start hyprpolkitagent.service")
     end
 end)
@@ -148,7 +147,13 @@ hl.window_rule({
     suppress_event = "maximize",
 })
 
-hl.bind(mainMod .. " + Q",         hl.dsp.exec_cmd(terminal))
+if nested then
+    hl.bind("ALT + RETURN", hl.dsp.exec_cmd(terminal))
+    hl.bind("ALT + Q", hl.dsp.window.close())
+    hl.bind("ALT + SHIFT + E", hl.dsp.exit())
+else
+    hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd(terminal))
+end
 hl.bind(mainMod .. " + SHIFT + T", hl.dsp.exec_cmd(terminal))
 hl.bind(mainMod .. " + E",         hl.dsp.exec_cmd(fileManager))
 

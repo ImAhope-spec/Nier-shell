@@ -21,6 +21,7 @@ Scope {
                 screen: ps.modelData; u: ps.u
                 mx: 20 * ps.u; my: 15 * ps.u
                 implicitWidth: 700 * ps.u; implicitHeight: 100 * ps.u
+                mask: Region {}
                 Vitals { anchors.fill: parent; u: ps.u; bat: root.batFrac; hasBat: root.hasBat }
             }
 
@@ -38,6 +39,7 @@ Scope {
                 atRight: true; mx: 60 * ps.u; my: 59 * ps.u
                 implicitWidth: 428 * ps.u; implicitHeight: 352 * ps.u
                 panel: true
+                mask: Region {}
                 ClockBlock { anchors.fill: parent; u: ps.u }
             }
 
@@ -57,6 +59,7 @@ Scope {
                 atRight: true; atBottom: true; mx: 60 * ps.u; my: 545 * ps.u
                 implicitWidth: 428 * ps.u; implicitHeight: 94 * ps.u
                 panel: true
+                mask: Region {}
                 WeatherBlock { anchors.fill: parent; u: ps.u }
             }
 
@@ -65,6 +68,7 @@ Scope {
                 screen: ps.modelData; u: ps.u
                 atRight: true; atBottom: true; mx: 60 * ps.u; my: 42 * ps.u
                 implicitWidth: 428 * ps.u; implicitHeight: 455 * ps.u
+                mask: Region {}
                 MiniMap { anchors.fill: parent; u: ps.u }
             }
         }

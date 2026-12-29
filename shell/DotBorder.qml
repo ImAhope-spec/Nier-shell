@@ -18,7 +18,7 @@ Item {
         x: root.inset
         y: (root.lineOnTop ? 8 : 2) * root.k
         Repeater {
-            model: Math.max(0, Math.ceil((root.width - root.inset * 2) / root.period))
+            model: root.period > 0 ? Math.max(0, Math.ceil((root.width - root.inset * 2) / root.period)) : 0
             Item {
                 width: root.period; height: 10 * root.k
                 Rectangle { x: 0;             y: 3 * root.k; width: 11 * root.k; height: 4 * root.k; color: root.color }

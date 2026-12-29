@@ -9,12 +9,12 @@ CBarPassElement::CBarPassElement(const CBarPassElement::SBarData& data_) : data(
     ;
 }
 
-std::vector<UP<IPassElement>> CBarPassElement::draw() {
-    data.deco->renderPass(g_pHyprRenderer->m_renderData.pMonitor.lock(), data.a);
+std::vector<UP<IPassElement>> CBarPassElement::draw(Render::CRenderContext& ctx) {
+    data.deco->renderPass(ctx, data.a, data.presentation);
     return {};
 }
 
-bool CBarPassElement::needsLiveBlur() {
+bool CBarPassElement::needsLiveBlur(Render::CRenderContext& ctx) {
     static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
 
     CHyprColor  color = data.deco->m_bForcedBarColor.value_or(CHyprColor{static_cast<uint64_t>(g_pGlobalState->config.barColor->value())});
@@ -24,10 +24,10 @@ bool CBarPassElement::needsLiveBlur() {
     return SHOULDBLUR;
 }
 
-std::optional<CBox> CBarPassElement::boundingBox() {
-    return data.deco->assignedBoxGlobal().translate(-g_pHyprRenderer->m_renderData.pMonitor->m_position).expand(10);
+std::optional<CBox> CBarPassElement::boundingBox(Render::CRenderContext& ctx) {
+    return data.deco->assignedBoxGlobal(data.presentation.workspaceOffset).translate(data.presentation.floatingOffset).translate(-ctx.m_data.pMonitor->m_position).expand(10);
 }
 
-bool CBarPassElement::needsPrecomputeBlur() {
+bool CBarPassElement::needsPrecomputeBlur(Render::CRenderContext& ctx) {
     return false;
 }

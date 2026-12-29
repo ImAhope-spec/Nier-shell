@@ -8,7 +8,9 @@
 
 | Shortcut          | Action                  |
 |-------------------|-------------------------|
-| `Mod + Q`         | Terminal (kitty)        |
+| `Super + Q` or nested `Alt + Return` | Terminal (kitty) |
+| Nested `Alt + Q` | Close window |
+| Nested `Alt + Shift + E` | Exit nested session |
 | `Mod + Shift + T` | Terminal (kitty)        |
 | `Mod + E`         | File manager (dolphin)  |
 

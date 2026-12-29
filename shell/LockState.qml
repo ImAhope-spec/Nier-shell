@@ -6,6 +6,7 @@ import QtQuick
 Singleton {
     id: s
     property bool wanted: false
+    property bool sleeping: false
     property bool cover: false
     property string host: ""
 

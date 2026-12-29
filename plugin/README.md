@@ -1,9 +1,9 @@
 # nierbars — заголовки окон со срезанными углами
 
-Патч к плагину **hyprbars** (hyprwm/hyprland-plugins, лицензия BSD-3-Clause), сделанный на исходниках под Hyprland 0.56.2
+Патч к плагину **hyprbars** (hyprwm/hyprland-plugins, лицензия BSD-3-Clause), сделанный на исходниках под Hyprland 0.56.2, адаптированный для Hyprland 0.57.2
 (коммит плагинов в `nierbars/BASE-COMMIT.txt`).
 
-Что добавлено (весь diff в `nierbars.patch`):
+Что добавлено (исходный diff в `nierbars.patch`):
 - `plugin:hyprbars:bevel_size` — размер среза верхних углов в px (0 = выключено, поведение как у оригинала).
 - `plugin:hyprbars:square_buttons` — квадратные кнопки вместо круглых.
 - заголовок рисуется полосками по 1 px с полупрозрачным пикселем на диагонали (сглаживание для угла 45°), только вызовами `renderRect`, которые плагин уже использует.
@@ -14,7 +14,7 @@
 ```bash
 hyprpm update                 # если нет заголовков Hyprland
 bash build-nierbars.sh        # собирает ~/.local/share/nier-shell/nierbars.so
-bash run-nested.sh            # сначала проверь во вложенном окне!
+bash hypr/run-nested.sh            # сначала проверь во вложенном окне!
 ```
 Отключить: `NIER_NO_BARS=1` в окружении или удалить `~/.local/share/nier-shell/nierbars.so`.
 После обновления Hyprland плагин нужно пересобрать (`bash build-nierbars.sh`): версии должны совпадать.
@@ -27,7 +27,7 @@ bash run-nested.sh            # сначала проверь во вложен�
 
 ## Включение в основной сессии
 Плагин работает внутри Hyprland, поэтому ошибка в нём может уронить всю сессию. Поэтому:
-1. `bash build-nierbars.sh`, затем `bash run-nested.sh` — плагин грузится во вложенном окне; если что-то не так, падает только оно.
+1. `bash build-nierbars.sh`, затем `bash hypr/run-nested.sh` — плагин грузится во вложенном окне; если что-то не так, падает только оно.
 2. Если всё в порядке, включи его в основной сессии: `touch ~/.local/share/nier-shell/nierbars.enable`.
 3. Выключить: `rm ~/.local/share/nier-shell/nierbars.enable` (или `NIER_NO_BARS=1`).
 Отчёты о падениях Hyprland лежат в `~/.cache/hyprland/`.

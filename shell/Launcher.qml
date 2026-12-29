@@ -206,13 +206,13 @@ Scope {
                 Keys.onPressed: e => {
                     if (e.key === Qt.Key_Escape) { root.hide() }
                     else if (e.key === Qt.Key_Down || (e.modifiers & Qt.ControlModifier && (e.key === Qt.Key_N || e.key === Qt.Key_J))) {
-                        root.sel = Math.min(root.sel + 1, root.results.length - 1)
+                        root.sel = Math.max(0, Math.min(root.sel + 1, root.results.length - 1))
                     }
                     else if (e.key === Qt.Key_Up || (e.modifiers & Qt.ControlModifier && (e.key === Qt.Key_P || e.key === Qt.Key_K))) {
                         root.sel = Math.max(root.sel - 1, 0)
                     }
                     else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
-                        if (root.results.length > 0) root.launch(root.results[root.sel])
+                        if (root.results[root.sel]) root.launch(root.results[root.sel])
                     }
                     else if (e.key === Qt.Key_Backspace) { root.query = root.query.slice(0, -1); root.sel = 0 }
                     else if (e.text.length === 1 && e.text >= " " && !(e.modifiers & Qt.ControlModifier)) {

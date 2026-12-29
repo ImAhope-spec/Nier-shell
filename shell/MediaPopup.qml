@@ -24,7 +24,10 @@ Scope {
     PanelWindow {
         id: win
         screen: root.scr
-        visible: Media.open || card.y > -card.height + 1     // остаётся видимым, пока уезжает
+        property real reveal: Media.open ? 1 : 0
+        Behavior on reveal { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        mask: Region { width: win.width; height: Media.open ? win.height * win.reveal : 0 }
+        visible: Media.open || reveal > 0     // остаётся видимым, пока уезжает
         anchors { top: true; right: true }
         margins { top: 518 * root.u; right: 60 * root.u }
         implicitWidth: 428 * root.u
@@ -43,8 +46,7 @@ Scope {
                 id: card
                 width: parent.width; height: parent.height
                 aberration: 1.0
-                y: Media.open ? 0 : -height
-                Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                y: (win.reveal - 1) * height
 
                 // арт на весь фон (кадрируем так, чтобы головы остались сверху)
                 Image {

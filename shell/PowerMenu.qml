@@ -31,11 +31,7 @@ Scope {
         if (a.danger && confirming !== pos) { confirming = pos; return }
         hide()
         if (pos === "center") LockState.lock()
-        else if (pos === "up") {
-            if (Theme.lockOnSleep && Theme.lockWhen === "before") {
-                LockState.lock(); Quickshell.execDetached(["sh", "-c", "sleep 0.7; systemctl suspend"])
-            } else Quickshell.execDetached(["systemctl", "suspend"])   // экран заблокируется сразу после пробуждения
-        }
+        else if (pos === "up") Quickshell.execDetached(["systemctl", "suspend"]) // в режиме after экран заблокируется сразу после пробуждения
         else if (pos === "down") Quickshell.execDetached(["systemctl", "poweroff"])
         else if (pos === "right") Quickshell.execDetached(["systemctl", "reboot"])
         else if (pos === "left") Quickshell.execDetached(["sh", "-c", "loginctl terminate-session \"$XDG_SESSION_ID\""])
